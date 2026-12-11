@@ -234,64 +234,45 @@ static BROTLI_INLINE void FN(FindLongestMatch)(
   {
     const size_t down =
         (num[key] > self->block_size_) ? (num[key] - self->block_size_) : 0u;
-    /* The bytes of the current position that are compared with every
-       candidate change only when a better match is found; keep them (and the
-       related ring-buffer boundary check) out of the candidate loop. */
-    if (cur_ix_masked + best_len <= ring_buffer_mask) {
-      uint32_t cur_tail =
-          BrotliUnalignedRead32(&data[cur_ix_masked + best_len - 3]);
-      /* Candidates are visited from the newest to the oldest one. The bucket
-         is a ring, so that is at most two descending runs; walking those
-         saves masking the index for every candidate. */
-      const size_t split = (down == 0) ? 0 : (num[key] & self->block_mask_);
-      const uint32_t* lo = bucket;
-      const uint32_t* p = bucket + ((down == 0) ? num[key] : split);
-      int pass;
-      for (pass = 0; pass < 2; ++pass) {
-        while (p != lo) {
-          size_t prev_ix = *--p;
-          const size_t backward = cur_ix - prev_ix;
-          if (BROTLI_PREDICT_FALSE(backward > max_backward)) {
-            goto scan_done;
-          }
-          prev_ix &= ring_buffer_mask;
-          if (prev_ix + best_len > ring_buffer_mask ||
-              /* compare 4 bytes ending at best_len + 1 */
-              cur_tail !=
-                  BrotliUnalignedRead32(&data[prev_ix + best_len - 3])) {
-            continue;
-          }
-          {
-            const size_t len = FindMatchLengthWithLimit(&data[prev_ix],
-                                                        &data[cur_ix_masked],
-                                                        max_length);
-            if (len >= 4) {
-              /* Comparing for >= 3 does not change the semantics, but just
-                 saves for a few unnecessary binary logarithms in backward
-                 reference score, since we are not interested in such short
-                 matches. */
-              score_t score = BackwardReferenceScore(len, backward);
-              if (best_score < score) {
-                best_score = score;
-                best_len = len;
-                out->len = best_len;
-                out->distance = backward;
-                out->score = best_score;
-                if (cur_ix_masked + best_len > ring_buffer_mask) {
-                  goto scan_done;
-                }
-                cur_tail =
-                    BrotliUnalignedRead32(&data[cur_ix_masked + best_len - 3]);
-              }
-            }
+    /* Bytes of the current position that every candidate is compared with;
+       they change only when a better match is found. */
+    uint32_t cur_tail = (cur_ix_masked + best_len > ring_buffer_mask) ? 0 :
+        BrotliUnalignedRead32(&data[cur_ix_masked + best_len - 3]);
+    for (i = (cur_ix_masked + best_len > ring_buffer_mask) ? down : num[key];
+         i > down;) {
+      size_t prev_ix = bucket[--i & self->block_mask_];
+      const size_t backward = cur_ix - prev_ix;
+      if (BROTLI_PREDICT_FALSE(backward > max_backward)) {
+        break;
+      }
+      prev_ix &= ring_buffer_mask;
+      if (prev_ix + best_len > ring_buffer_mask ||
+          /* compare 4 bytes ending at best_len + 1 */
+          cur_tail != BrotliUnalignedRead32(&data[prev_ix + best_len - 3])) {
+        continue;
+      }
+      {
+        const size_t len = FindMatchLengthWithLimit(&data[prev_ix],
+                                                    &data[cur_ix_masked],
+                                                    max_length);
+        if (len >= 4) {
+          /* Comparing for >= 3 does not change the semantics, but just saves
+             for a few unnecessary binary logarithms in backward reference
+             score, since we are not interested in such short matches. */
+          score_t score = BackwardReferenceScore(len, backward);
+          if (best_score < score) {
+            best_score = score;
+            best_len = len;
+            out->len = best_len;
+            out->distance = backward;
+            out->score = best_score;
+            if (cur_ix_masked + best_len > ring_buffer_mask) break;
+            cur_tail =
+                BrotliUnalignedRead32(&data[cur_ix_masked + best_len - 3]);
           }
         }
-        if (down == 0) break;
-        lo = bucket + split;
-        p = bucket + self->block_size_;
       }
     }
-  scan_done:
     bucket[num[key] & self->block_mask_] = (uint32_t)cur_ix;
     ++num[key];
   }
